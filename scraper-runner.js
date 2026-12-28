@@ -1,16 +1,12 @@
 #!/usr/bin/env node
 /**
- * scraper-runner.js  v5
+ * scraper-runner.js  v6
  * ─────────────────────────────────────────────────────────────────
  * Se ejecuta en GitHub Actions (IPs limpias, sin bloqueo de WAF).
  * Genera  guardias-output.json  que el frontend lee vía Gist público.
  *
- * Cambios respecto a v4:
- *  ✅  Bizkaia — nueva fuente farmacias.es (listado + fichas con
- *               teléfono y coordenadas). Las webs oficiales del COF
- *               Bizkaia no son rascables. Fuente NO oficial.
- *  ✅  Álava    — selectores reales (li.fc-component-text + .ft-td)
- *  ✅  Gipuzkoa — sin cambios (API interna pretools, funciona)
+ * Cambios respecto a v5:
+ *  ✅  Bizkaia — vuelve a la fuente oficial (cofbizkaia.eus)
  * ─────────────────────────────────────────────────────────────────
  */
 
@@ -206,138 +202,72 @@ async function scrapeAlava(page) {
 
 
 /* ═══════════════════════════════════════════════════════════════ *
- *  BIZKAIA  —  v5  (fuente: farmacias.es)                           *
- *                                                                   *
- *  Las webs oficiales del COF Bizkaia no exponen los datos de forma *
- *  rascable (la .net da timeout; la .eus carga por JS sin datos en  *
- *  el HTML). Usamos farmacias.es/12-horas/bizkaia como fuente       *
- *  alternativa (NO oficial): su HTML es estático y cada farmacia    *
- *  enlaza a una ficha con teléfono y coordenadas.                   *
- *                                                                   *
- *  Estrategia:                                                      *
- *   1) Leer el listado (nombre, dirección, municipio, CP, enlace).  *
- *   2) Entrar en cada ficha → teléfono (tel:) + lat/lon (iframe).   *
- *                                                                   *
- *  El teléfono permite que el frontend cruce con el directorio de   *
- *  842 farmacias y coloque el marcador. lat/lon van como respaldo.  *
+ *  BIZKAIA  —  v6  (fuente oficial: COF Bizkaia)                   *
+ *  Tablas en el HTML, agrupadas bajo "Horario : hh:mm - hh:mm".    *
+ *  Columnas: Municipio | Zona | Farmacia | Teléfono | Dirección    *
  * ═══════════════════════════════════════════════════════════════ */
 
-async function scrapeBizkaia(page) {
-  console.log('\n🔴 BIZKAIA: navegando a farmacias.es...');
+/** Se ejecuta dentro del navegador: no puede usar nada de fuera. */
+function extraerBizkaia() {
+  const limpiar = t => (t || '').replace(/\s+/g, ' ').trim();
+  const filas = [];
+  let horario = '';
 
-  await page.goto('https://www.farmacias.es/12-horas/bizkaia', {
-    waitUntil: 'networkidle2',
+  // Recorre el documento en orden para saber bajo qué horario está cada fila
+  const walker = document.createTreeWalker(document.body, 5); // elementos y texto
+  let nodo;
+  while ((nodo = walker.nextNode())) {
+    if (nodo.nodeType === 3) {
+      const m = nodo.textContent.match(/Horario\s*:\s*(\d{2}:\d{2}\s*-\s*\d{2}:\d{2})/i);
+      if (m) horario = m[1];
+      continue;
+    }
+    if (nodo.tagName !== 'TR') continue;
+    // Solo filas de farmacia: las que enlazan a su ficha de detalle
+    if (!nodo.querySelector('a[href*="index.php?p="]')) continue;
+
+    const c = Array.from(nodo.querySelectorAll('td'));
+    if (c.length < 5) continue;
+
+    // La celda del nombre puede llevar un aviso tras un <br>: nos quedamos con el nombre
+    const nombre = limpiar(c[2].textContent.split(/Esta farmacia/i)[0]);
+
+    filas.push({
+      nombre,
+      direccion: limpiar(c[4].textContent),
+      municipio: limpiar(c[0].textContent),
+      telefono:  c[3].textContent.replace(/\D/g, '').slice(0, 9),
+      provincia: 'BIZKAIA',
+      horario
+    });
+  }
+  return filas;
+}
+
+async function scrapeBizkaia(page) {
+  console.log('\n🔴 BIZKAIA: navegando a cofbizkaia.eus...');
+
+  await page.goto('https://www.cofbizkaia.eus/farmacia_de_guardia/', {
+    waitUntil: 'domcontentloaded',
     timeout: TIMEOUT
   });
+  await page.waitForSelector('a[href*="index.php?p="]', { timeout: TIMEOUT });
 
-  // Cookies (si aparecen)
-  try {
-    await page.waitForSelector('a.acepto, .cookie-accept, #aceptar-cookies', { timeout: 3000 });
-    await page.click('a.acepto, .cookie-accept, #aceptar-cookies');
-    await delay(1000);
-  } catch (_) { /* sin banner o distinto */ }
+  const filas = await page.evaluate(extraerBizkaia);
 
-  // 1) Extraer el listado: nombre, dirección, municipio, CP y enlace a la ficha
-  const listado = await page.evaluate(() => {
-    const limpiar = t => (t || '').replace(/\s+/g, ' ').trim();
-    const items = [];
-
-    document.querySelectorAll('a[href*="/bizkaia/"]').forEach(a => {
-      const href = a.getAttribute('href') || '';
-      // Solo fichas de farmacia: /bizkaia/{municipio}/{slug-NUMERO}
-      if (!/\/bizkaia\/[^/]+\/[^/]+-\d+$/.test(href)) return;
-
-      const nombre = limpiar(a.textContent);
-      if (!nombre || nombre.length < 3) return;
-
-      const bloque = a.closest('div, article, li');
-      const texto  = bloque ? limpiar(bloque.innerText) : '';
-
-      // "48011 BILBAO - Bizkaia"
-      const m = texto.match(/(\d{5})\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\-\/ ]+?)\s*-\s*Bizkaia/);
-      const cp        = m ? m[1] : '';
-      const municipio = m ? m[2].trim() : '';
-
-      let direccion = '';
-      if (m) {
-        const idx    = texto.indexOf(m[1]);
-        const previo = texto.slice(0, idx);
-        direccion = limpiar(previo.replace(nombre, '').replace(/Abierta ahora.*/i, ''));
-      }
-
-      items.push({
-        nombre,
-        direccion,
-        municipio,
-        cp,
-        url: href.startsWith('http') ? href : `https://www.farmacias.es${href}`
-      });
-    });
-
-    return items;
-  });
-
-  const unicas = dedup(listado, f => f.url);
-  console.log(`🔴 BIZKAIA: ${unicas.length} farmacias en el listado`);
-
-  if (unicas.length === 0) {
-    console.warn('🔴 BIZKAIA: listado vacío (¿cambió la estructura de farmacias.es?)');
-    return [];
+  // Una farmacia con varios turnos sale una sola vez, con todos sus horarios
+  const porClave = new Map();
+  for (const f of filas) {
+    const clave = `${f.nombre.toLowerCase()}|${f.municipio.toLowerCase()}`;
+    const previa = porClave.get(clave);
+    if (!previa) porClave.set(clave, f);
+    else if (!previa.horario.includes(f.horario)) previa.horario += `, ${f.horario}`;
   }
 
-  // 2) Entrar en cada ficha para sacar teléfono y coordenadas
-  const resultado = [];
-  for (const f of unicas) {
-    try {
-      await page.goto(f.url, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      await delay(250);   // cortesía con el servidor
+  const unicos = [...porClave.values()];
+  if (unicos.length === 0) throw new Error('tabla vacía (¿cambió la web del COF?)');
 
-      const detalle = await page.evaluate(() => {
-        const html = document.body.innerHTML;
-
-        // Teléfono: <a href="tel:+34XXXXXXXXX">
-        // Quitamos el prefijo internacional y nos quedamos con los 9 dígitos finales.
-        let telefono = '';
-        const telLink = document.querySelector('a[href^="tel:"]');
-        if (telLink) {
-          let soloDigitos = (telLink.getAttribute('href') || '').replace(/\D/g, '');
-          if (soloDigitos.startsWith('34') && soloDigitos.length > 9) {
-            soloDigitos = soloDigitos.slice(2);   // quitar prefijo de España
-          }
-          telefono = soloDigitos.slice(-9);        // últimos 9 dígitos
-        }
-
-        // Coordenadas: iframemapa1.php?lat=XX.XX&lon=YY.YY  (el & puede venir como &amp;)
-        let lat = null, lon = null;
-        const mc = html.match(/lat=(-?\d+\.\d+)&(?:amp;)?lon=(-?\d+\.\d+)/);
-        if (mc) { lat = parseFloat(mc[1]); lon = parseFloat(mc[2]); }
-
-        return { telefono, lat, lon };
-      });
-
-      resultado.push({
-        nombre:    f.nombre,
-        direccion: f.direccion || `${f.municipio} (${f.cp})`,
-        municipio: f.municipio,
-        telefono:  detalle.telefono,
-        provincia: 'BIZKAIA',
-        lat: detalle.lat,
-        lon: detalle.lon
-      });
-    } catch (e) {
-      console.error(`   └─ Error en ${f.nombre}: ${e.message}`);
-    }
-  }
-
-  const unicos = dedup(resultado, f =>
-    `${f.nombre.toLowerCase()}|${f.municipio.toLowerCase()}`
-  );
-
-  const conTel = unicos.filter(f => f.telefono).length;
-  console.log(
-    `✅ BIZKAIA: ${unicos.length} farmacias ` +
-    `(${conTel} con teléfono, ${unicos.length - conTel} sin teléfono)`
-  );
+  console.log(`✅ BIZKAIA: ${unicos.length} farmacias (${filas.length} turnos)`);
   return unicos;
 }
 
@@ -348,7 +278,7 @@ async function scrapeBizkaia(page) {
 
 (async () => {
   console.log('╔══════════════════════════════════════════════════╗');
-  console.log('║  SCRAPER GUARDIAS v5 — GitHub Actions             ║');
+  console.log('║  SCRAPER GUARDIAS v6 — GitHub Actions             ║');
   console.log('╚══════════════════════════════════════════════════╝');
   console.log(`Fecha: ${fechaISO()}  ·  ${new Date().toISOString()}\n`);
 
