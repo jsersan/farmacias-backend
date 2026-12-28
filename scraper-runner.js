@@ -80,10 +80,6 @@ async function scrapeGipuzkoa(page) {
 
   const resultado = [];
 
-  page.on('console', msg => {
-    if (msg.text().startsWith('CAMPOS GIPUZKOA')) console.log(msg.text());
-  });
-
   for (const m of municipios) {
     try {
       const farmacias = await page.evaluate(async (mId, mFecha) => {
@@ -98,16 +94,23 @@ async function scrapeGipuzkoa(page) {
           );
           if (!r.ok) return [];
           const data = await r.json();
-          if (data.length && !window.__campos) {
-            window.__campos = true;
-            console.log('CAMPOS GIPUZKOA ' + JSON.stringify(data[0]));
-          }
+          // Mismos códigos de tipo que usa la web del COF Gipuzkoa
+          const DIA      = '694c2fd7-6c2f-ed11-9db1-0022489d69fc';
+          const NOCHE    = '107665e3-7832-ed11-9db1-0022489c80ec';
+          const REFUERZO = 'c46368dd-7832-ed11-9db1-0022489c80ec';
+          const horarioDe = f => {
+            if (f.tipo === DIA || f.tipo === '13h') return '09:00 - 22:00';
+            if (f.tipo === NOCHE)    return '22:00 - 09:00';
+            if (f.tipo === REFUERZO) return f.horario || '';
+            return f.horario || '';          // refuerzo de noche
+          };
           return data.map(f => ({
             nombre:    f.nombre    || '',
             direccion: f.direccion || '',
             municipio: f.poblacion || '',
             telefono:  f.telefono  || '',
-            provincia: 'GIPUZKOA'
+            provincia: 'GIPUZKOA',
+            horario:   horarioDe(f)
           }));
         } catch (_) { return []; }
       }, m.id, fecha);
@@ -119,10 +122,17 @@ async function scrapeGipuzkoa(page) {
     }
   }
 
-  // ── Deduplicar ──
-  const unicos = dedup(resultado, f =>
-    `${f.nombre.toLowerCase()}|${f.direccion.toLowerCase()}|${f.municipio.toLowerCase()}`
-  );
+  // ── Deduplicar, juntando los horarios de los distintos turnos ──
+  const porClave = new Map();
+  for (const f of resultado) {
+    const clave = `${f.nombre}|${f.direccion}|${f.municipio}`.toLowerCase();
+    const previa = porClave.get(clave);
+    if (!previa) porClave.set(clave, { ...f });
+    else if (f.horario && !previa.horario.includes(f.horario)) {
+      previa.horario = previa.horario ? `${previa.horario}, ${f.horario}` : f.horario;
+    }
+  }
+  const unicos = [...porClave.values()];
 
   console.log(
     `✅ GIPUZKOA: ${unicos.length} farmacias únicas ` +
@@ -190,7 +200,7 @@ async function scrapeAlava(page) {
         municipio: celdas[2] || 'Álava',
         telefono:  primerTelefono(celdas[3] || ''),
         provincia: 'ARABA',
-        horario:   celdas[4] || ''
+        horario:   (celdas[4] || '').replace(/[\s\/]+$/, '')
       });
     });
 
