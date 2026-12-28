@@ -80,6 +80,10 @@ async function scrapeGipuzkoa(page) {
 
   const resultado = [];
 
+  page.on('console', msg => {
+    if (msg.text().startsWith('CAMPOS GIPUZKOA')) console.log(msg.text());
+  });
+
   for (const m of municipios) {
     try {
       const farmacias = await page.evaluate(async (mId, mFecha) => {
@@ -94,6 +98,10 @@ async function scrapeGipuzkoa(page) {
           );
           if (!r.ok) return [];
           const data = await r.json();
+          if (data.length && !window.__campos) {
+            window.__campos = true;
+            console.log('CAMPOS GIPUZKOA ' + JSON.stringify(data[0]));
+          }
           return data.map(f => ({
             nombre:    f.nombre    || '',
             direccion: f.direccion || '',
@@ -181,17 +189,23 @@ async function scrapeAlava(page) {
         direccion: limpiarDireccion(celdas[1] || ''),
         municipio: celdas[2] || 'Álava',
         telefono:  primerTelefono(celdas[3] || ''),
-        provincia: 'ARABA'
+        provincia: 'ARABA',
+        horario:   celdas[4] || ''
       });
     });
 
     return results;
   });
 
-  // Deduplicar farmacias que aparecen por varios turnos (mismo nombre+municipio)
-  const unicos = dedup(farmacias, f =>
-    `${f.nombre.toLowerCase()}|${f.municipio.toLowerCase()}`
-  );
+  // Una farmacia con varios turnos sale una sola vez, con todos sus horarios
+  const porClave = new Map();
+  for (const f of farmacias) {
+    const clave = `${f.nombre.toLowerCase()}|${f.municipio.toLowerCase()}`;
+    const previa = porClave.get(clave);
+    if (!previa) porClave.set(clave, f);
+    else if (!previa.horario.includes(f.horario)) previa.horario += `, ${f.horario}`;
+  }
+  const unicos = [...porClave.values()];
 
   console.log(
     `✅ ÁLAVA: ${unicos.length} farmacias únicas ` +
