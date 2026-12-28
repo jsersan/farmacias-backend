@@ -22,12 +22,13 @@ jobs:
 
       - name: Instalar Puppeteer
         run: npm install puppeteer@^21
-
-      - name: Descargar Chrome
-        run: npx puppeteer browsers install chrome
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'   # usamos el Chrome que ya trae el runner
 
       - name: Ejecutar scraper
         run: node scraper-runner.js
+        env:
+          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
 
       - name: Publicar en Gist
         uses: exuanbo/actions-deploy-gist@v1
