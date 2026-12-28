@@ -79,6 +79,7 @@ async function scrapeGipuzkoa(page) {
   console.log(`🔵 GIPUZKOA: ${municipios.length} municipios`);
 
   const resultado = [];
+  const fallos    = [];
 
   for (const m of municipios) {
     try {
@@ -92,7 +93,7 @@ async function scrapeGipuzkoa(page) {
               body: JSON.stringify({ municipio: mId, fecha: mFecha, festivos: [] })
             }
           );
-          if (!r.ok) return [];
+          if (!r.ok) return { error: `HTTP ${r.status}` };
           const data = await r.json();
           // Mismos códigos de tipo que usa la web del COF Gipuzkoa
           const DIA      = '694c2fd7-6c2f-ed11-9db1-0022489d69fc';
@@ -112,14 +113,22 @@ async function scrapeGipuzkoa(page) {
             provincia: 'GIPUZKOA',
             horario:   horarioDe(f)
           }));
-        } catch (_) { return []; }
+        } catch (e) { return { error: String(e) }; }
       }, m.id, fecha);
 
-      resultado.push(...farmacias);
+      if (farmacias.error) fallos.push(`${m.nombre}: ${farmacias.error}`);
+      else resultado.push(...farmacias);
       await delay(100);                       // cortesía con el servidor
     } catch (e) {
       console.error(`   └─ Error ${m.nombre}:`, e.message);
     }
+  }
+
+  if (fallos.length) {
+    console.log(`⚠️  GIPUZKOA: ${fallos.length} consultas fallidas. Ejemplos: ${fallos.slice(0, 3).join(' | ')}`);
+  }
+  if (resultado.length === 0) {
+    throw new Error(fallos[0] || 'la API responde, pero sin ninguna farmacia');
   }
 
   // ── Deduplicar, juntando los horarios de los distintos turnos ──
