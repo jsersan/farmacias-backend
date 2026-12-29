@@ -310,6 +310,30 @@ async function scrapeBizkaia(page) {
 
 
 /* ═══════════════════════════════════════════════════════════════ *
+ *  ÚLTIMOS DATOS BUENOS                                             *
+ *  Van aparte, en "anteriores": nunca se mezclan con los de hoy.    *
+ * ═══════════════════════════════════════════════════════════════ */
+
+async function datosAnteriores(vacias) {
+  if (!vacias.length) return {};
+
+  // Si no se puede leer el Gist, el script falla y NO se sobrescribe
+  const url = `https://gist.githubusercontent.com/jsersan/${process.env.GIST_ID}` +
+              `/raw/guardias-output.json?t=${Date.now()}`;
+  const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) });
+  if (!r.ok) throw new Error(`No se pudo leer el Gist: HTTP ${r.status}`);
+  const previo = await r.json();
+
+  const anteriores = {};
+  for (const p of vacias) {
+    if (previo[p]?.length) anteriores[p] = { fecha: previo.fecha, farmacias: previo[p] };
+    else if (previo.anteriores?.[p]) anteriores[p] = previo.anteriores[p];  // conserva su fecha
+  }
+  return anteriores;
+}
+
+
+/* ═══════════════════════════════════════════════════════════════ *
  *  MAIN                                                             *
  * ═══════════════════════════════════════════════════════════════ */
 
@@ -352,6 +376,11 @@ async function scrapeBizkaia(page) {
 
   await browser.close();
 
+  const provincias = { gipuzkoa, alava, bizkaia };
+  const anteriores = await datosAnteriores(
+    Object.keys(provincias).filter(p => !provincias[p].length)
+  );
+
   const output = {
     tipo:     'farmacias-guardia',
     fecha:    new Date().toISOString(),
@@ -359,6 +388,7 @@ async function scrapeBizkaia(page) {
     gipuzkoa,
     alava,
     bizkaia,
+    anteriores,
     errores
   };
 
@@ -372,6 +402,6 @@ async function scrapeBizkaia(page) {
   fs.writeFileSync('guardias-output.json', JSON.stringify(output, null, 2));
   console.log('\n✅ guardias-output.json generado');
 
-  // Exit 0 si hay datos aunque haya algún error parcial
-  process.exit(output.total > 0 ? 0 : 1);
+  // Se publica siempre; el último paso del workflow avisa si falta alguna
+  process.exit(0);
 })();
