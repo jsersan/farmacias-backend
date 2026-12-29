@@ -145,6 +145,7 @@ function formatearRespuesta(datos, fecha) {
     gipuzkoa: datos.gipuzkoa ?? [],
     alava:    datos.alava    ?? [],
     bizkaia:  datos.bizkaia  ?? [],
+    anteriores: datos.anteriores ?? {},
     errores:  datos.errores  ?? []
   };
 }
