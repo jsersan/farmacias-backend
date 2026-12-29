@@ -314,16 +314,34 @@ async function scrapeBizkaia(page) {
  *  Van aparte, en "anteriores": nunca se mezclan con los de hoy.    *
  * ═══════════════════════════════════════════════════════════════ */
 
-async function datosAnteriores(vacias) {
-  if (!vacias.length) return {};
-
+async function leerGist() {
   // Si no se puede leer el Gist, el script falla y NO se sobrescribe
   const url = `https://gist.githubusercontent.com/jsersan/${process.env.GIST_ID}` +
               `/raw/guardias-output.json?t=${Date.now()}`;
   const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) });
   if (!r.ok) throw new Error(`No se pudo leer el Gist: HTTP ${r.status}`);
-  const previo = await r.json();
+  return r.json();
+}
 
+/** Turnos de noche de ayer: siguen activos de madrugada. */
+function nocheDeAyer(previo) {
+  const hoy  = new Date();
+  const ayer = new Date(hoy);
+  ayer.setDate(ayer.getDate() - 1);
+  const dia = new Date(previo.fecha).toDateString();
+
+  if (dia === hoy.toDateString()) return previo.nocheAyer || [];  // ya guardados hoy
+  if (dia !== ayer.toDateString()) return [];
+
+  // Un turno cruza la medianoche si termina antes (o a la misma hora) que empieza
+  const nocturno = f =>
+    [...(f.horario || '').matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)]
+      .some(m => +m[3] * 60 + +m[4] <= +m[1] * 60 + +m[2]);
+
+  return ['gipuzkoa', 'alava', 'bizkaia'].flatMap(p => (previo[p] || []).filter(nocturno));
+}
+
+function datosAnteriores(previo, vacias) {
   const anteriores = {};
   for (const p of vacias) {
     if (previo[p]?.length) anteriores[p] = { fecha: previo.fecha, farmacias: previo[p] };
@@ -377,8 +395,9 @@ async function datosAnteriores(vacias) {
   await browser.close();
 
   const provincias = { gipuzkoa, alava, bizkaia };
-  const anteriores = await datosAnteriores(
-    Object.keys(provincias).filter(p => !provincias[p].length)
+  const previo     = await leerGist();
+  const anteriores = datosAnteriores(
+    previo, Object.keys(provincias).filter(p => !provincias[p].length)
   );
 
   const output = {
@@ -389,6 +408,7 @@ async function datosAnteriores(vacias) {
     alava,
     bizkaia,
     anteriores,
+    nocheAyer: nocheDeAyer(previo),
     errores
   };
 
