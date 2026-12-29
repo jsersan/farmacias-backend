@@ -146,6 +146,7 @@ function formatearRespuesta(datos, fecha) {
     alava:    datos.alava    ?? [],
     bizkaia:  datos.bizkaia  ?? [],
     anteriores: datos.anteriores ?? {},
+    nocheAyer: datos.nocheAyer ?? [],
     errores:  datos.errores  ?? []
   };
 }
