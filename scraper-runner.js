@@ -50,6 +50,41 @@ function dedup(arr, keyFn) {
  *  GIPUZKOA  —  API interna cofgipuzkoa.pretools.net                *
  * ═══════════════════════════════════════════════════════════════ */
 
+/**
+ * Consulta las guardias de un municipio desde Node (no desde la página):
+ * así no interviene CORS y, si falla, se ve la causa real.
+ */
+async function consultarGipuzkoa(municipio, fecha) {
+  // Mismos códigos de tipo que usa la web del COF Gipuzkoa
+  const DIA   = '694c2fd7-6c2f-ed11-9db1-0022489d69fc';
+  const NOCHE = '107665e3-7832-ed11-9db1-0022489c80ec';
+
+  const r = await fetch('https://cofgipuzkoa.pretools.net/buscarFarmaciasGuardia', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Origin':       'https://www.cofgipuzkoa.eus',
+      'Referer':      'https://www.cofgipuzkoa.eus/',
+      'User-Agent':   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
+    },
+    body: JSON.stringify({ municipio, fecha, festivos: [] }),
+    signal: AbortSignal.timeout(TIMEOUT)
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+
+  const data = await r.json();
+  return data.map(f => ({
+    nombre:    f.nombre    || '',
+    direccion: f.direccion || '',
+    municipio: f.poblacion || '',
+    telefono:  f.telefono  || '',
+    provincia: 'GIPUZKOA',
+    horario:   f.tipo === DIA || f.tipo === '13h' ? '09:00 - 22:00'
+             : f.tipo === NOCHE                   ? '22:00 - 09:00'
+             : f.horario || ''                    // refuerzos
+  }));
+}
+
 async function scrapeGipuzkoa(page) {
   console.log('\n🔵 GIPUZKOA: navegando...');
   const fecha = fechaISO();
@@ -83,45 +118,14 @@ async function scrapeGipuzkoa(page) {
 
   for (const m of municipios) {
     try {
-      const farmacias = await page.evaluate(async (mId, mFecha) => {
-        try {
-          const r = await fetch(
-            'https://cofgipuzkoa.pretools.net/buscarFarmaciasGuardia',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ municipio: mId, fecha: mFecha, festivos: [] })
-            }
-          );
-          if (!r.ok) return { error: `HTTP ${r.status}` };
-          const data = await r.json();
-          // Mismos códigos de tipo que usa la web del COF Gipuzkoa
-          const DIA      = '694c2fd7-6c2f-ed11-9db1-0022489d69fc';
-          const NOCHE    = '107665e3-7832-ed11-9db1-0022489c80ec';
-          const REFUERZO = 'c46368dd-7832-ed11-9db1-0022489c80ec';
-          const horarioDe = f => {
-            if (f.tipo === DIA || f.tipo === '13h') return '09:00 - 22:00';
-            if (f.tipo === NOCHE)    return '22:00 - 09:00';
-            if (f.tipo === REFUERZO) return f.horario || '';
-            return f.horario || '';          // refuerzo de noche
-          };
-          return data.map(f => ({
-            nombre:    f.nombre    || '',
-            direccion: f.direccion || '',
-            municipio: f.poblacion || '',
-            telefono:  f.telefono  || '',
-            provincia: 'GIPUZKOA',
-            horario:   horarioDe(f)
-          }));
-        } catch (e) { return { error: String(e) }; }
-      }, m.id, fecha);
-
-      if (farmacias.error) fallos.push(`${m.nombre}: ${farmacias.error}`);
-      else resultado.push(...farmacias);
-      await delay(100);                       // cortesía con el servidor
+      resultado.push(...await consultarGipuzkoa(m.id, fecha));
     } catch (e) {
-      console.error(`   └─ Error ${m.nombre}:`, e.message);
+      const causa = e.cause?.code || e.cause?.message || '';
+      fallos.push(`${m.nombre}: ${e.message} ${causa}`.trim());
+      // Si fallan las 5 primeras, el problema es general: no insistir
+      if (fallos.length === 5 && resultado.length === 0) break;
     }
+    await delay(100);                         // cortesía con el servidor
   }
 
   if (fallos.length) {
