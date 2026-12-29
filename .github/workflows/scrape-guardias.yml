@@ -38,3 +38,9 @@ jobs:
           gist_id: ${{ secrets.GIST_ID }}
           file_path: guardias-output.json
           file_type: text
+
+      - name: Avisar si falta alguna provincia
+        run: |
+          node -e "const d=require('./guardias-output.json');
+          const v=['gipuzkoa','alava','bizkaia'].filter(p=>!d[p].length);
+          if(v.length){console.error('Sin datos:',v,d.errores);process.exit(1)}"
