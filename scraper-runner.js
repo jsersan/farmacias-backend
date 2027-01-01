@@ -261,35 +261,24 @@ async function scrapeAlava(page) {
  * ═══════════════════════════════════════════════════════════════ */
 
 /** Se ejecuta dentro del navegador: no puede usar nada de fuera. */
-function extraerBizkaia() {
+function extraerBizkaia(hoy) {
   const limpiar = t => (t || '').replace(/\s+/g, ' ').trim();
   const filas = [];
-  let horario = '';
 
-  // Recorre el documento en orden para saber bajo qué horario está cada fila
-  const walker = document.createTreeWalker(document.body, 5); // elementos y texto
-  let nodo;
-  while ((nodo = walker.nextNode())) {
-    if (nodo.nodeType === 3) {
-      const m = nodo.textContent.match(/Horario\s*:\s*(\d{2}:\d{2}\s*-\s*\d{2}:\d{2})/i);
-      if (m) horario = m[1];
-      continue;
-    }
-    if (nodo.tagName !== 'TR') continue;
-    // Solo filas de farmacia: las que enlazan a su ficha de detalle
-    if (!nodo.querySelector('a[href*="index.php?p="]')) continue;
+  for (const tr of document.querySelectorAll('tr')) {
+    const c = Array.from(tr.querySelectorAll('td'), td => limpiar(td.textContent));
+    if (!c.includes(hoy)) continue;   // la tabla trae meses: solo la fecha de hoy
 
-    const c = Array.from(nodo.querySelectorAll('td'));
-    if (c.length < 5) continue;
-
-    // La celda del nombre puede llevar un aviso tras un <br>: nos quedamos con el nombre
-    const nombre = limpiar(c[2].textContent.split(/Esta farmacia/i)[0]);
+    // Orden: Farmacia | Municipio | Zona | Teléfono | Dirección | ... | Horario | Fecha
+    const t = c.findIndex(x => /^\d[\d ]{7,}\d$/.test(x));
+    const horario = c.find(x => /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(x));
+    if (t < 3 || !horario) continue;
 
     filas.push({
-      nombre,
-      direccion: limpiar(c[4].textContent),
-      municipio: limpiar(c[0].textContent),
-      telefono:  c[3].textContent.replace(/\D/g, '').slice(0, 9),
+      nombre:    c[t - 3],
+      direccion: limpiar((c[t + 1] || '').replace(/Ver mapa/i, '')),
+      municipio: c[t - 2],
+      telefono:  c[t].replace(/\D/g, '').slice(0, 9),
       provincia: 'BIZKAIA',
       horario
     });
@@ -300,15 +289,22 @@ function extraerBizkaia() {
 async function scrapeBizkaia(page) {
   console.log('\n🔴 BIZKAIA: navegando a cofbizkaia.eus...');
 
+  // El listado viene en el HTML: sin JavaScript carga antes y no se pagina
+  await page.setJavaScriptEnabled(false);
+  await page.setUserAgent(
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
+  );
+
   await reintentar(async () => {
-    await page.goto('https://www.cofbizkaia.eus/farmacia_de_guardia/', {
+    const r = await page.goto('https://www.cofbizkaia.eus/farmacias-de-guardia-activas/', {
       waitUntil: 'domcontentloaded',
-      timeout: TIMEOUT
+      timeout: 90000
     });
-    await page.waitForSelector('a[href*="index.php?p="]', { timeout: TIMEOUT });
+    if (!r.ok()) throw new Error(`HTTP ${r.status()}`);
   });
 
-  const filas = await page.evaluate(extraerBizkaia);
+  const [a, m, d] = fechaISO().split('-');
+  const filas = await page.evaluate(extraerBizkaia, `${d}/${m}/${a}`);
 
   // Una farmacia con varios turnos sale una sola vez, con todos sus horarios
   const porClave = new Map();
@@ -320,7 +316,7 @@ async function scrapeBizkaia(page) {
   }
 
   const unicos = [...porClave.values()];
-  if (unicos.length === 0) throw new Error('tabla vacía (¿cambió la web del COF?)');
+  if (unicos.length === 0) throw new Error('sin filas para hoy (¿cambió la web del COF?)');
 
   console.log(`✅ BIZKAIA: ${unicos.length} farmacias (${filas.length} turnos)`);
   return unicos;
