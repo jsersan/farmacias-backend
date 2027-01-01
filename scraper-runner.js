@@ -131,12 +131,14 @@ async function scrapeGipuzkoa(page) {
 
   for (const m of municipios) {
     try {
-      resultado.push(...await consultarGipuzkoa(m.id, fecha));
+      // Tras el primer municipio perdido no se reintenta: evita agotar los 15 min del job
+      const intentos = fallos.length ? 1 : 3;
+      resultado.push(...await reintentar(() => consultarGipuzkoa(m.id, fecha), intentos));
     } catch (e) {
       const causa = e.cause?.code || e.cause?.message || '';
       fallos.push(`${m.nombre}: ${e.message} ${causa}`.trim());
-      // Si fallan las 5 primeras, el problema es general: no insistir
-      if (fallos.length === 5 && resultado.length === 0) break;
+      // Cinco fallos: el problema es general, no insistir
+      if (fallos.length === 5) break;
     }
     await delay(100);                         // cortesía con el servidor
   }
@@ -144,7 +146,8 @@ async function scrapeGipuzkoa(page) {
   if (fallos.length) {
     console.log(`⚠️  GIPUZKOA: ${fallos.length} consultas fallidas. Ejemplos: ${fallos.slice(0, 3).join(' | ')}`);
   }
-  if (resultado.length === 0) {
+  if (resultado.length === 0 || fallos.length === 5) {
+    // Mejor los datos anteriores que una lista a medias
     throw new Error(fallos[0] || 'la API responde, pero sin ninguna farmacia');
   }
 
@@ -297,11 +300,13 @@ function extraerBizkaia() {
 async function scrapeBizkaia(page) {
   console.log('\n🔴 BIZKAIA: navegando a cofbizkaia.eus...');
 
-  await page.goto('https://www.cofbizkaia.eus/farmacia_de_guardia/', {
-    waitUntil: 'domcontentloaded',
-    timeout: TIMEOUT
+  await reintentar(async () => {
+    await page.goto('https://www.cofbizkaia.eus/farmacia_de_guardia/', {
+      waitUntil: 'domcontentloaded',
+      timeout: TIMEOUT
+    });
+    await page.waitForSelector('a[href*="index.php?p="]', { timeout: TIMEOUT });
   });
-  await page.waitForSelector('a[href*="index.php?p="]', { timeout: TIMEOUT });
 
   const filas = await page.evaluate(extraerBizkaia);
 
