@@ -16,6 +16,19 @@ const fs        = require('fs');
 const TIMEOUT = parseInt(process.env.TIMEOUT_MS || '45000', 10);
 const delay   = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Repite una operación si falla, esperando cada vez un poco más. */
+async function reintentar(fn, intentos = 3, espera = 5000) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= intentos) throw e;
+      console.log(`↻ Intento ${i} fallido (${e.message}). Reintentando...`);
+      await delay(espera * i);
+    }
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════════ *
  *  HELPERS                                                          *
  * ═══════════════════════════════════════════════════════════════ */
