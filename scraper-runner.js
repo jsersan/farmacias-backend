@@ -261,24 +261,26 @@ async function scrapeAlava(page) {
  * ═══════════════════════════════════════════════════════════════ */
 
 /** Se ejecuta dentro del navegador: no puede usar nada de fuera. */
-function extraerBizkaia() {
+function extraerBizkaia(hoy) {
   const limpiar = t => (t || '').replace(/\s+/g, ' ').trim();
   const filas = [];
 
   for (const tr of document.querySelectorAll('tr')) {
     const c = Array.from(tr.querySelectorAll('td'), td => limpiar(td.textContent));
+    if (!c.includes(hoy)) continue;   // la tabla trae meses: solo la fecha de hoy
 
-    // Orden: Municipio | Zona | Farmacia | Horario | Teléfono | Dirección | Detalle
-    const h = c.findIndex(x => /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}/.test(x));
-    if (h < 3) continue;
+    // Orden: Farmacia | Municipio | Zona | Teléfono | Dirección | ... | Horario | Fecha
+    const t = c.findIndex(x => /^\d[\d ]{7,}\d$/.test(x));
+    const horario = c.find(x => /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(x));
+    if (t < 3 || !horario) continue;
 
     filas.push({
-      nombre:    limpiar(c[h - 1].split(/Esta farmacia/i)[0]),
-      direccion: c[h + 2] || '',
-      municipio: c[h - 3],
-      telefono:  (c[h + 1] || '').replace(/\D/g, '').slice(0, 9),
+      nombre:    c[t - 3],
+      direccion: limpiar((c[t + 1] || '').replace(/Ver mapa/i, '')),
+      municipio: c[t - 2],
+      telefono:  c[t].replace(/\D/g, '').slice(0, 9),
       provincia: 'BIZKAIA',
-      horario:   c[h].match(/\d{2}:\d{2}\s*-\s*\d{2}:\d{2}/)[0]
+      horario
     });
   }
   return filas;
@@ -287,22 +289,21 @@ function extraerBizkaia() {
 async function scrapeBizkaia(page) {
   console.log('\n🔴 BIZKAIA: navegando a cofbizkaia.eus...');
 
-  // La tabla viene en el HTML: no hace falta ejecutar JavaScript
+  // El listado viene en el HTML: sin JavaScript carga antes y no se pagina
   await page.setJavaScriptEnabled(false);
   await page.setUserAgent(
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
   );
 
-  // Página de un solo día, mucho más ligera que la del año completo
-  const url = 'https://www.cofbizkaia.eus/farmacias_de_guardia/' +
-              `?fecha_guardia=${encodeURIComponent(fechaDMY())}`;
-
   await reintentar(async () => {
-    const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90000 });
+    const r = await page.goto('https://www.cofbizkaia.eus/farmacias-de-guardia-activas/', {
+      waitUntil: 'domcontentloaded',
+      timeout: 90000
+    });
     if (!r.ok()) throw new Error(`HTTP ${r.status()}`);
   });
 
-  const filas = await page.evaluate(extraerBizkaia);
+  const filas = await page.evaluate(extraerBizkaia, fechaDMY());
 
   // Una farmacia con varios turnos sale una sola vez, con todos sus horarios
   const porClave = new Map();
